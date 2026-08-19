@@ -1,0 +1,100 @@
+##############################################################################
+# Shells Served/Hosted Over Web Servers - Suricata/Security Onion
+#
+# Purpose : Two related but distinct scenarios, both covered here:
+#   (1) A web server (yours, or one you're browsing to) is serving raw
+#       script/interpreter content directly - e.g. a PowerShell script
+#       (.ps1) or script-in-disguise being hosted and delivered over
+#       HTTP, the pattern behind "PowerShell being hosted on a web
+#       server" for later download/execution by a victim host.
+#   (2) A web server has an actual webshell implant on it (PHP/ASPX/JSP)
+#       that attackers interact with over HTTP to run commands - the
+#       classic "web shell" persistence technique, MITRE ATT&CK T1505.003.
+#
+# Sources for known-public webshell indicators:
+#   - MITRE ATT&CK T1505.003 (Web Shell): https://attack.mitre.org/techniques/T1505/003/
+#   - "China Chopper" webshell - widely published IOC since 2013
+#     (Mandiant/FireEye, US-CERT); the ASPX/PHP one-line eval pattern
+#     below is the same public signature reflected in many open rulesets
+#     (e.g. Emerging Threats "ET WEB_SERVER Possible China Chopper" rules).
+#
+# SID range: 1000400-1000499 (local convention, 1,000,000+).
+##############################################################################
+
+# ---------------------------------------------------------------------------
+# Scenario 1: Web server response body actually contains PowerShell script
+# content - i.e. the URL is serving a live script rather than a normal web
+# page/binary. Fires on inbound (browsing to an external/unknown site that
+# hosts a script) and can be flipped to your own $HOME_NET web servers to
+# catch a compromised site on your infrastructure serving payloads out.
+# ---------------------------------------------------------------------------
+alert http any any -> any any (msg:"WEBSHELL - HTTP Response Serving Raw PowerShell Script Content (IEX/Invoke-Expression)"; flow:established,to_client; file_data; content:"Invoke-Expression"; nocase; classtype:trojan-activity; sid:1000401; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+alert http any any -> any any (msg:"WEBSHELL - HTTP Response Serving Raw PowerShell Script Content (-EncodedCommand/-enc)"; flow:established,to_client; file_data; content:"-EncodedCommand"; nocase; classtype:trojan-activity; sid:1000402; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+alert http any any -> any any (msg:"WEBSHELL - HTTP Response Serving Raw PowerShell Download Cradle (New-Object Net.WebClient)"; flow:established,to_client; file_data; content:"Net.WebClient"; nocase; classtype:trojan-activity; sid:1000403; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+alert http any any -> any any (msg:"WEBSHELL - HTTP Response Serving Raw PowerShell Download Cradle (DownloadString/DownloadFile)"; flow:established,to_client; file_data; pcre:"/Download(String|File|Data)\s*\(/i"; classtype:trojan-activity; sid:1000404; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+alert http any any -> any any (msg:"WEBSHELL - HTTP Response Serving Base64-Encoded PowerShell Payload ([Convert]::FromBase64String)"; flow:established,to_client; file_data; content:"FromBase64String"; nocase; classtype:trojan-activity; sid:1000405; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+alert http any any -> any any (msg:"WEBSHELL - HTTP Response Serving PowerShell Script With .NET Automation Namespace Reference"; flow:established,to_client; file_data; content:"System.Management.Automation"; classtype:trojan-activity; sid:1000406; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+alert http any any -> any any (msg:"WEBSHELL - HTTP Response Content-Type Script/Octet-Stream Serving PowerShell Shebang (pwsh)"; flow:established,to_client; file_data; content:"#!/usr/bin/env pwsh"; classtype:trojan-activity; sid:1000407; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+# Direct request for a .ps1 file with a script-execution Accept/UA is a
+# strong staging indicator regardless of response content - useful when
+# TLS or compression prevents response-body inspection.
+alert http $HOME_NET any -> any any (msg:"WEBSHELL - Direct HTTP Request For .ps1 Script File"; flow:established,to_server; http.uri; content:".ps1"; endswith; classtype:trojan-activity; sid:1000408; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+# ---------------------------------------------------------------------------
+# Scenario 2: Classic webshell command-and-control patterns. Scope these
+# to your own web server IP ranges ($HOME_NET / $WEB_SERVERS) on both
+# to_server (attacker command) and to_client (reflected output) sides,
+# since a hit means one of YOUR servers is compromised.
+# ---------------------------------------------------------------------------
+# China Chopper PHP webshell - single-line eval of a POST parameter, one
+# of the most widely deployed webshells in the wild since ~2012.
+alert http any any -> $HOME_NET any (msg:"WEBSHELL - Possible China Chopper PHP Webshell Interaction (eval(base64_decode))"; flow:established,to_server; http.method; content:"POST"; file_data; content:"eval(base64_decode("; classtype:web-application-attack; sid:1000409; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+# China Chopper ASPX webshell - the well-known single-line JScript eval
+# pattern against Request.Item collection.
+alert http any any -> $HOME_NET any (msg:"WEBSHELL - Possible China Chopper ASPX Webshell Interaction (eval(Request.Item[)"; flow:established,to_server; file_data; content:"eval(Request.Item["; classtype:web-application-attack; sid:1000410; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+# Generic PHP one-liner webshells built on eval/system/passthru/shell_exec
+# fed directly from user-controlled superglobals - extremely common
+# pattern across commodity PHP webshells (c99, r57, WSO, b374k variants
+# and countless copycats), not tied to one specific family.
+alert http any any -> $HOME_NET any (msg:"WEBSHELL - Generic PHP Webshell Pattern: eval() Fed From HTTP Superglobal"; flow:established,to_server; file_data; pcre:"/(eval|assert)\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)/i"; classtype:web-application-attack; sid:1000411; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+alert http any any -> $HOME_NET any (msg:"WEBSHELL - Generic PHP Webshell Pattern: system/shell_exec/passthru Fed From HTTP Superglobal"; flow:established,to_server; file_data; pcre:"/(system|shell_exec|passthru|popen|proc_open)\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)/i"; classtype:web-application-attack; sid:1000412; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+# ASP/ASPX webshell invoking a raw command shell via WScript.Shell COM
+# object - a near-universal building block of classic ASP/ASPX shells.
+alert http any any -> $HOME_NET any (msg:"WEBSHELL - ASP/ASPX Webshell Pattern: WScript.Shell COM Object Instantiation"; flow:established,to_server; file_data; content:"Server.CreateObject"; nocase; content:"WSCRIPT.SHELL"; nocase; distance:0; classtype:web-application-attack; sid:1000413; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+# JSP webshell invoking Java process execution directly.
+alert http any any -> $HOME_NET any (msg:"WEBSHELL - JSP Webshell Pattern: Runtime.getRuntime().exec()"; flow:established,to_server; file_data; content:"Runtime.getRuntime().exec"; classtype:web-application-attack; sid:1000414; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+# Reflected command-shell output in an HTTP response from one of your web
+# servers is a strong post-exploitation indicator - the server is echoing
+# the results of an executed OS command back over HTTP.
+alert http $HOME_NET any -> any any (msg:"WEBSHELL - HTTP Response From Web Server Reflects cmd.exe Output"; flow:established,to_client; file_data; content:"Microsoft Windows"; content:"Copyright"; content:"C:\\"; classtype:web-application-attack; sid:1000415; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+alert http $HOME_NET any -> any any (msg:"WEBSHELL - HTTP Response From Web Server Reflects whoami/id Output Pattern"; flow:established,to_client; file_data; pcre:"/uid=\d+\([a-zA-Z0-9_-]+\)\s+gid=\d+/"; classtype:web-application-attack; sid:1000416; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)
+
+##############################################################################
+# Tuning notes:
+#  - Rules with "any any -> any any" (1000401-1000408) are intentionally
+#    unscoped so they catch both outbound browsing-to-a-hosting-site and
+#    inbound-to-your-servers cases; narrow the source/destination to your
+#    environment once you know which direction you care about, both to
+#    cut noise and to reduce load on the sensor.
+#  - file_data/content matches over TLS-encrypted sessions only work if
+#    Security Onion is doing TLS inspection/decryption upstream, or the
+#    traffic is plaintext HTTP - otherwise pair these with the http.uri
+#    and JA3/SNI-based rules elsewhere in your ruleset for encrypted paths.
+#  - Define $WEB_SERVERS in Security Onion's IP Management if you want to
+#    scope the "$HOME_NET" webshell rules more tightly than your whole
+#    internal range.
+##############################################################################

@@ -1,0 +1,149 @@
+##############################################################################
+# Anomalous ICS/SCADA Network Traffic - Suricata/Security Onion
+#
+# Purpose : Flag anomalous or high-risk activity in Modbus/TCP, DNP3, and
+#           EtherNet/IP-CIP (ENIP) traffic using Suricata's native ICS
+#           protocol parsers and keywords. This is NOT a full ICS IDS
+#           ruleset (consider pairing with Security Onion's built-in
+#           ETPRO/Talos ICS categories and a dedicated OT monitoring tool)
+#           - it targets the traffic patterns most associated with
+#           reconnaissance, unauthorized control, and process disruption.
+#
+# Requirements:
+#   - Suricata must have the modbus/dnp3/enip app-layer parsers enabled
+#     (they are on by default in Security Onion's suricata.yaml, but
+#     confirm under Suricata app-layer config if these protocols are new
+#     to your sensor placement).
+#   - Define an $ICS_NET (or reuse $HOME_NET) covering your OT/ICS VLAN(s)
+#     and, ideally, an $ICS_ENGINEERING_WS variable scoped to authorized
+#     engineering workstation IP(s) in Security Onion's IP Management /
+#     suricata.yaml vars. Rules below default to $HOME_NET where a more
+#     specific variable isn't assumed, so adjust to your segmentation.
+#   - Keyword reference: Suricata docs, "Modbus Keywords", "DNP3 Keywords",
+#     and "ENIP/CIP Keywords" (docs.suricata.io/en/latest/rules/).
+#
+# SID range: 1000200-1000299 (local convention, 1,000,000+).
+##############################################################################
+
+# ---------------------------------------------------------------------------
+# HIGH CONFIDENCE: ICS protocols should essentially never traverse to/from
+# the public internet. If your OT network is properly segmented, any of
+# these firing is a strong segmentation-failure or exfil/C2-tunnel signal.
+# ---------------------------------------------------------------------------
+alert modbus any any -> $EXTERNAL_NET any (msg:"ICS - Modbus/TCP Traffic To Internet-Routable Destination (Segmentation Failure?)"; classtype:bad-unknown; sid:1000201; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol Modbus;)
+
+alert modbus $EXTERNAL_NET any -> any any (msg:"ICS - Modbus/TCP Traffic From Internet-Routable Source (Segmentation Failure?)"; classtype:bad-unknown; sid:1000202; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol Modbus;)
+
+alert dnp3 any any -> $EXTERNAL_NET any (msg:"ICS - DNP3 Traffic To Internet-Routable Destination (Segmentation Failure?)"; classtype:bad-unknown; sid:1000203; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol DNP3;)
+
+alert dnp3 $EXTERNAL_NET any -> any any (msg:"ICS - DNP3 Traffic From Internet-Routable Source (Segmentation Failure?)"; classtype:bad-unknown; sid:1000204; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol DNP3;)
+
+alert enip any any -> $EXTERNAL_NET any (msg:"ICS - EtherNet/IP (ENIP/CIP) Traffic To Internet-Routable Destination (Segmentation Failure?)"; classtype:bad-unknown; sid:1000205; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol ENIP;)
+
+alert enip $EXTERNAL_NET any -> any any (msg:"ICS - EtherNet/IP (ENIP/CIP) Traffic From Internet-Routable Source (Segmentation Failure?)"; classtype:bad-unknown; sid:1000206; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol ENIP;)
+
+# ---------------------------------------------------------------------------
+# Modbus/TCP anomalies
+# ---------------------------------------------------------------------------
+# Reserved/unassigned function codes are not part of normal PLC operation
+# and often indicate fuzzing, scanning, or a malformed/malicious frame.
+alert modbus $HOME_NET any -> $HOME_NET any (msg:"ICS - Modbus Reserved/Unassigned Function Code Used"; modbus: function !assigned; classtype:bad-unknown; sid:1000207; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol Modbus;)
+
+# NOTE: Suricata's `modbus` keyword does not support a numeric range for
+# the function-code sub-option (confirmed against the Suricata rules
+# documentation), and exception responses (function code = original code
+# with the high bit set) aren't exposed as their own match category, so
+# there is no clean single-rule way to alert on "any Modbus exception
+# response" here. For that, either enable Suricata's built-in
+# modbus-events.rules (app-layer protocol/decoder anomaly events) alongside
+# this file, or post-process the `modbus.function_code` field in Security
+# Onion's EVE/Suricata JSON logs (e.g. a detection rule/dashboard flagging
+# function codes >= 128) instead of a wire-format Suricata signature.
+
+# Writes to coils/holding registers are control-plane actions. Alerting on
+# ALL writes is noisy in a live plant, so this is written broad and is
+# meant to be scoped down to $ICS_ENGINEERING_WS -> PLC_NET once you've
+# defined those vars, so any write NOT from the engineering workstation
+# range stands out.
+alert modbus $HOME_NET any -> $HOME_NET any (msg:"ICS - Modbus Write Command Observed (Coils/Holding Registers) - Verify Source Is Authorized Engineering Workstation"; modbus: access write; classtype:policy-violation; sid:1000209; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol Modbus;)
+
+# Function code 8 (diagnostics) subfunction 1 = "Restart Communications
+# Option" - resets a device's comms stack; unexpected use can be disruptive.
+alert modbus $HOME_NET any -> $HOME_NET any (msg:"ICS - Modbus Diagnostics: Restart Communications Option Requested"; modbus: function 8, subfunction 1; classtype:attempted-dos; sid:1000210; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol Modbus;)
+
+# Function code 8 subfunction 4 = "Force Listen Only Mode" - can be used to
+# silence a slave device, a known DoS technique against Modbus devices.
+alert modbus $HOME_NET any -> $HOME_NET any (msg:"ICS - Modbus Diagnostics: Force Listen-Only Mode Requested (Possible DoS)"; modbus: function 8, subfunction 4; classtype:attempted-dos; sid:1000211; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol Modbus;)
+
+# Broadcast writes (unit ID 0) affect every slave on the segment at once -
+# legitimate uses are rare and this is a common technique in ICS-disruptive
+# malware (e.g., mass coil writes seen in publicly documented ICS attack
+# tooling such as INDUSTROYER2's Modbus module).
+alert modbus $HOME_NET any -> $HOME_NET any (msg:"ICS - Modbus Broadcast Write (Unit ID 0) - High Impact Potential"; modbus: unit 0, access write; classtype:attempted-dos; sid:1000212; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol Modbus;)
+
+# ---------------------------------------------------------------------------
+# DNP3 anomalies
+# ---------------------------------------------------------------------------
+# Cold Restart (function code 13) and Warm Restart (14) force an outstation
+# to reboot/reinitialize - disruptive if unauthorized or unexpected.
+alert dnp3 $HOME_NET any -> $HOME_NET any (msg:"ICS - DNP3 Cold Restart Function Requested"; dnp3_func:13; classtype:attempted-dos; sid:1000213; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol DNP3;)
+
+alert dnp3 $HOME_NET any -> $HOME_NET any (msg:"ICS - DNP3 Warm Restart Function Requested"; dnp3_func:14; classtype:attempted-dos; sid:1000214; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol DNP3;)
+
+# Direct Operate (5) and Direct Operate No Ack (6) immediately actuate a
+# control point without the Select-Before-Operate safety handshake (used
+# by function codes 3/4). Skipping SBO is a known technique to force
+# unauthorized/unsafe control actions.
+alert dnp3 $HOME_NET any -> $HOME_NET any (msg:"ICS - DNP3 Direct Operate Command (Bypasses Select-Before-Operate) - Verify Source Is Authorized"; dnp3_func:5; classtype:policy-violation; sid:1000215; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol DNP3;)
+
+alert dnp3 $HOME_NET any -> $HOME_NET any (msg:"ICS - DNP3 Direct Operate No-Ack Command (Bypasses Select-Before-Operate) - Verify Source Is Authorized"; dnp3_func:6; classtype:policy-violation; sid:1000216; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol DNP3;)
+
+# Disable Unsolicited Responses (function 21) / Enable Unsolicited (20) can
+# be abused to blind a master station to real-time outstation reporting -
+# publicly documented as part of the CRASHOVERRIDE/INDUSTROYER DNP3 payload
+# behavior against grid outstations.
+alert dnp3 $HOME_NET any -> $HOME_NET any (msg:"ICS - DNP3 Disable Unsolicited Responses Requested (Possible Visibility Blinding)"; dnp3_func:21; classtype:attempted-dos; sid:1000217; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol DNP3;)
+
+# Internal Indicator flags: DEVICE_TROUBLE / RESTART flags in a response
+# indicate the outstation itself is reporting a fault or just rebooted -
+# useful anomaly/availability signal to correlate with the restart rules
+# above.
+alert dnp3 $HOME_NET any -> $HOME_NET any (msg:"ICS - DNP3 Outstation Reporting Device Trouble Indicator"; flow:to_client; dnp3_ind:device_trouble; classtype:bad-unknown; sid:1000218; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol DNP3;)
+
+# ---------------------------------------------------------------------------
+# EtherNet/IP (ENIP) / CIP anomalies
+# ---------------------------------------------------------------------------
+# ListIdentity (command 0x63 / 99) broadcast requests are the standard way
+# attacker tooling (and asset-discovery scanners) fingerprint PLCs/devices
+# on an EtherNet/IP segment - a burst of these from one host is scanning.
+alert enip $HOME_NET any -> $HOME_NET any (msg:"ICS - EtherNet/IP ListIdentity Request (Device Enumeration/Scanning)"; enip_command:99; classtype:attempted-recon; sid:1000219; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol ENIP;)
+
+# CIP service 0x4B (75, "Initiate_Upload" in the CIP File Object class) is
+# used to begin transferring a file to/from a device - on a PLC this
+# includes firmware and program file transfers, a significant
+# control-plane action best restricted to engineering workstations. CIP
+# service codes are class-context-dependent (the same numeric code can
+# mean something else against a different object class), so treat this as
+# a hunting rule and confirm the target CIP class/instance in the PCAP
+# before escalating. Tune cip_service value(s) to your PLC vendor's
+# documented file-transfer service if it differs.
+alert enip $HOME_NET any -> $HOME_NET any (msg:"ICS - EtherNet/IP CIP Service 0x4B/Initiate_Upload Observed (Possible Program/Firmware Transfer) - Verify Source Is Authorized Engineering Workstation"; cip_service:75; classtype:policy-violation; sid:1000220; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol ENIP;)
+
+# CIP "Reset" service (0x05) power-cycles/reinitializes a device - alert
+# so unexpected resets on production PLCs get reviewed.
+alert enip $HOME_NET any -> $HOME_NET any (msg:"ICS - EtherNet/IP CIP Reset Service Requested"; cip_service:5; classtype:attempted-dos; sid:1000221; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, protocol ENIP;)
+
+##############################################################################
+# Tuning notes:
+#  - The "$HOME_NET any -> $HOME_NET any" scoping in the anomaly rules
+#    above is intentionally broad so the ruleset works out of the box; once
+#    you have $ICS_ENGINEERING_WS and $PLC_NET (or similar) variables
+#    defined, narrow the source/destination on the write/restart/reset
+#    rules so they only fire when traffic is NOT from an authorized
+#    engineering workstation.
+#  - S7comm (Siemens), IEC 60870-5-104, BACnet, and other ICS protocols are
+#    not covered here because they need protocol-specific handling; several
+#    are supported by newer Suricata versions or by the community/ET-ICS
+#    rule categories available in Security Onion's ruleset manager - enable
+#    those alongside this file for broader OT protocol coverage.
+##############################################################################

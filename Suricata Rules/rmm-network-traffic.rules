@@ -1,0 +1,105 @@
+##############################################################################
+# RMM (Remote Monitoring & Management) Network Traffic - Suricata/Security Onion
+#
+# Purpose : Identify traffic to/from common commercial RMM and remote-access
+#           tools (AnyDesk, TeamViewer, ScreenConnect, Atera, Splashtop,
+#           LogMeIn/GoTo, NinjaOne, RustDesk, Remote Utilities, Action1,
+#           ISL Online). These tools are legitimate and widely used by IT
+#           and MSPs, so hits here are VISIBILITY/inventory signals, not
+#           automatic malicious verdicts.
+#
+# Context : CISA/NSA/MS-ISAC jointly advise that adversaries increasingly
+#           abuse legitimate RMM software (often deployed via phishing) to
+#           gain persistent, low-noise remote access that evades application
+#           allow-listing, because the RMM binary is signed and "normal."
+#           See CISA AA23-025A, "Protecting Against Malicious Use of Remote
+#           Monitoring and Management Software" (Jan 2023):
+#           https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-025a
+#
+# How to use in Security Onion:
+#   - Security Onion > Detections > "+" > Language: Suricata > paste one rule
+#     at a time, OR add this whole file as a custom local ruleset source
+#     (Detections > Rulesets, or drop into the local-suricata custom repo
+#     that ships with SO 2.4, then re-import).
+#   - SIDs use the 1,000,000+ range reserved by Suricata convention for
+#     local/custom rules (avoids collisions with ET/Talos rulesets).
+#   - Build a $RMM_APPROVED / allow-list workflow: when a hit fires, verify
+#     against your organization's authorized RMM tool list and change
+#     records before treating it as suspicious.
+#   - Vendors rotate/expand relay infrastructure over time (e.g. Atera's
+#     remote-access module can tunnel through Splashtop's backend). Re-verify
+#     domains/ports against current vendor documentation periodically.
+#   - TLS SNI content matches use "endswith" so they also catch subdomains
+#     (e.g. "my.anydesk.com"), but can theoretically over-match a domain that
+#     merely ends in the same characters (e.g. "notanydesk.com"). Tighten
+#     with pcre if your environment needs stricter precision.
+##############################################################################
+
+# --- AnyDesk ---------------------------------------------------------------
+# Ports verified against AnyDesk's own firewall/network documentation
+# (support.anydesk.com/docs/firewall) and widely corroborated third-party
+# network references: primary relay port is TCP 6568, with HTTPS/443 and
+# HTTP/80 used as fallback.
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - AnyDesk TLS SNI Observed"; flow:established,to_server; tls.sni; content:"anydesk.com"; nocase; endswith; classtype:policy-violation; sid:1000101; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool AnyDesk;)
+
+alert tcp $HOME_NET any -> $EXTERNAL_NET 6568 (msg:"RMM - AnyDesk Default Relay Port Connection (TCP/6568)"; flow:to_server,established; classtype:policy-violation; sid:1000102; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool AnyDesk;)
+
+# --- TeamViewer --------------------------------------------------------
+# Confirmed via TeamViewer's official "Ports used by TeamViewer" KB article:
+# primary TCP/UDP 5938 to master*.teamviewer.com / router*.teamviewer.com,
+# falling back to TCP 443 then TCP 80.
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - TeamViewer TLS SNI Observed"; flow:established,to_server; tls.sni; content:"teamviewer.com"; nocase; endswith; classtype:policy-violation; sid:1000103; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool TeamViewer;)
+
+alert tcp $HOME_NET any -> $EXTERNAL_NET 5938 (msg:"RMM - TeamViewer Primary Port Connection (TCP/5938)"; flow:to_server,established; classtype:policy-violation; sid:1000104; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool TeamViewer;)
+
+alert udp $HOME_NET any -> $EXTERNAL_NET 5938 (msg:"RMM - TeamViewer Primary Port Connection (UDP/5938)"; classtype:policy-violation; sid:1000105; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool TeamViewer;)
+
+# --- ConnectWise ScreenConnect ----------------------------------------
+# Cloud instances use "<instance>.screenconnect.com"; self-hosted on-prem
+# relay traditionally listens on TCP 8040 (HTTP)/8041 (HTTPS). Verify port
+# numbers against your specific ScreenConnect deployment/version.
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - ConnectWise ScreenConnect TLS SNI Observed"; flow:established,to_server; tls.sni; content:"screenconnect.com"; nocase; endswith; classtype:policy-violation; sid:1000106; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool ScreenConnect;)
+
+alert tcp $HOME_NET any -> $EXTERNAL_NET [8040,8041] (msg:"RMM - ScreenConnect Self-Hosted Relay Port Connection (TCP/8040-8041)"; flow:to_server,established; classtype:policy-violation; sid:1000107; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool ScreenConnect;)
+
+# --- Atera ---------------------------------------------------------------
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - Atera TLS SNI Observed"; flow:established,to_server; tls.sni; content:"atera.com"; nocase; endswith; classtype:policy-violation; sid:1000108; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool Atera;)
+
+# --- Splashtop (also used as backend by Atera's remote-access module) ----
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - Splashtop TLS SNI Observed"; flow:established,to_server; tls.sni; content:"splashtop.com"; nocase; endswith; classtype:policy-violation; sid:1000109; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool Splashtop;)
+
+# --- LogMeIn / GoTo (GoToMyPC, GoToAssist, Rescue, Resolve) ---------------
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - LogMeIn TLS SNI Observed"; flow:established,to_server; tls.sni; content:"logmein.com"; nocase; endswith; classtype:policy-violation; sid:1000110; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool LogMeIn;)
+
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - GoTo (GoToAssist/GoToMyPC/Rescue) TLS SNI Observed"; flow:established,to_server; tls.sni; content:"goto.com"; nocase; endswith; classtype:policy-violation; sid:1000111; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool GoTo;)
+
+# --- NinjaOne (formerly NinjaRMM) -----------------------------------------
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - NinjaOne/NinjaRMM TLS SNI Observed"; flow:established,to_server; tls.sni; content:"ninjaone.com"; nocase; endswith; classtype:policy-violation; sid:1000112; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool NinjaOne;)
+
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - NinjaOne/NinjaRMM Legacy Domain TLS SNI Observed"; flow:established,to_server; tls.sni; content:"ninjarmm.com"; nocase; endswith; classtype:policy-violation; sid:1000113; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool NinjaOne;)
+
+# --- RustDesk (open-source; frequently self-hosted, also abused by threat
+# actors precisely because it can be privately hosted off the public
+# vendor infrastructure) --------------------------------------------------
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - RustDesk TLS SNI Observed"; flow:established,to_server; tls.sni; content:"rustdesk.com"; nocase; endswith; classtype:policy-violation; sid:1000114; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool RustDesk;)
+
+alert tcp $HOME_NET any -> $EXTERNAL_NET [21115:21119] (msg:"RMM - RustDesk Default Port Range Connection (TCP/21115-21119)"; flow:to_server,established; classtype:policy-violation; sid:1000115; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool RustDesk;)
+
+alert udp $HOME_NET any -> $EXTERNAL_NET 21116 (msg:"RMM - RustDesk Default NAT Punch Port (UDP/21116)"; classtype:policy-violation; sid:1000116; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool RustDesk;)
+
+# --- Remote Utilities -------------------------------------------------------
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - Remote Utilities TLS SNI Observed"; flow:established,to_server; tls.sni; content:"remoteutilities.com"; nocase; endswith; classtype:policy-violation; sid:1000117; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool RemoteUtilities;)
+
+# --- Action1 (patch/RMM platform seen leveraged in several ransomware
+# intrusions per public incident reporting) -------------------------------
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - Action1 TLS SNI Observed"; flow:established,to_server; tls.sni; content:"action1.com"; nocase; endswith; classtype:policy-violation; sid:1000118; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool Action1;)
+
+# --- ISL Online -------------------------------------------------------------
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RMM - ISL Online TLS SNI Observed"; flow:established,to_server; tls.sni; content:"islonline.com"; nocase; endswith; classtype:policy-violation; sid:1000119; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool ISLOnline;)
+
+# --- Generic: RMM install/relay traffic seen from a server-role host -------
+# Optional hunting rule: define $SERVERS in your Security Onion IP
+# Management page, then uncomment. Flags RMM SNI hits specifically from
+# servers, which is a less common/more suspicious pattern than from
+# workstations in most environments.
+# alert tls $SERVERS any -> $EXTERNAL_NET any (msg:"RMM - RMM Tool TLS SNI From Server Host (Review)"; flow:established,to_server; tls.sni; content:"anydesk.com"; nocase; endswith; classtype:policy-violation; sid:1000120; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18;)

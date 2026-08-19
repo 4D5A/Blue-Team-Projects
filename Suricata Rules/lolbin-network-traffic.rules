@@ -1,0 +1,107 @@
+##############################################################################
+# LOLBin (Living-Off-the-Land Binary) Network Traffic - Suricata/Security Onion
+#
+# Purpose : Flag HTTP traffic patterns produced when native, signed Windows
+#           binaries (certutil, bitsadmin, PowerShell, mshta, regsvr32,
+#           rundll32, wscript/cscript, msiexec, wmic) are used to download
+#           or stage payloads - a technique cataloged as "living off the
+#           land" (LOLBAS project: lolbas-project.github.io) because the
+#           binary itself is legitimate and typically allow-listed, so the
+#           network request is often the most reliable place to catch it.
+#
+# Notes on confidence:
+#   - certutil.exe and bitsadmin.exe (BITS) set distinctive, well-documented
+#     default User-Agent strings, so those rules are HIGH confidence for
+#     "this specific tool made the request." They are still not proof of
+#     malice - IT deployment tooling legitimately uses BITS, and admins do
+#     use certutil for actual certificate operations - so tune against
+#     your SCCM/WSUS/known-update infrastructure.
+#   - PowerShell's default UA is also distinctive, but PowerShell making
+#     HTTP requests is extremely common in legitimate admin/automation
+#     scripts. The rules here narrow to PowerShell UA + suspicious file
+#     extensions or raw code-hosting paths to reduce noise; they are still
+#     MEDIUM confidence hunting rules, not high-confidence detections.
+#   - mshta/regsvr32/wscript/cscript/msiexec/wmic generally use generic
+#     WinINet/COM default user agents that are hard to fingerprint
+#     reliably over the wire, so those rules key on URI file-extension
+#     patterns instead and are LOWER confidence / broader hunting rules.
+#     Expect false positives from legitimate software deployment and tune
+#     with allow-lists for your patch-management infrastructure.
+#
+# SID range: 1000300-1000399 (local convention, 1,000,000+).
+##############################################################################
+
+# ---------------------------------------------------------------------------
+# certutil.exe - HIGH confidence UA match
+# Documented indicator: certutil's built-in HTTP downloader (-urlcache,
+# -verifyctl) identifies itself as "CertUtil URL Agent" (sometimes preceded
+# by "Microsoft-CryptoAPI/10.0" for the underlying WinHTTP stack).
+# Ref: LOLBAS project, https://lolbas-project.github.io/lolbas/Binaries/Certutil/
+# ---------------------------------------------------------------------------
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - certutil.exe HTTP Download (CertUtil URL Agent User-Agent)"; flow:established,to_server; http.method; content:"GET"; http.user_agent; content:"CertUtil URL Agent"; classtype:trojan-activity; sid:1000301; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool certutil;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - certutil.exe Downloading Non-Certificate File Type (exe/dll/ps1/bat)"; flow:established,to_server; http.user_agent; content:"CertUtil URL Agent"; http.uri; pcre:"/\.(exe|dll|ps1|bat|scr|vbs|hta)(\?|$)/i"; classtype:trojan-activity; sid:1000302; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool certutil;)
+
+# ---------------------------------------------------------------------------
+# bitsadmin.exe / BITS jobs - HIGH confidence UA match
+# Documented indicator: BITS transfers identify with a "Microsoft BITS/x.x"
+# User-Agent. Legitimate Windows Update, SCCM, and some third-party
+# updaters (e.g. Chrome, Adobe) also use BITS, so this rule is meant to
+# feed a domain allow-list workflow rather than alert-and-block directly.
+# Ref: SANS ISC, "Microsoft BITS Used to Download Payloads"
+# https://isc.sans.edu/forums/diary/Microsoft+BITS+Used+to+Download+Payloads/21027/
+# ---------------------------------------------------------------------------
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - BITS Job HTTP Download (Microsoft BITS User-Agent) - Verify Destination Is Known-Good Update Infrastructure"; flow:established,to_server; http.user_agent; content:"Microsoft BITS/"; classtype:policy-violation; sid:1000303; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool bitsadmin;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - BITS Job Downloading Executable/Script Content (Microsoft BITS User-Agent)"; flow:established,to_server; http.user_agent; content:"Microsoft BITS/"; http.uri; pcre:"/\.(exe|dll|ps1|bat|scr|vbs|hta)(\?|$)/i"; classtype:trojan-activity; sid:1000304; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool bitsadmin;)
+
+# ---------------------------------------------------------------------------
+# PowerShell (Windows PowerShell 5.1 and PowerShell 7/Core) - MEDIUM
+# confidence: distinctive UA, but PowerShell HTTP activity is common in
+# legit automation. Narrowed to script/binary staging patterns.
+# Ref: default UA format "... WindowsPowerShell/<version>" (5.1) or
+# "... PowerShell/<version>" (7+); widely documented, e.g.
+# detection.fyi Sigma rule "Windows PowerShell User Agent".
+# ---------------------------------------------------------------------------
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - PowerShell UA Downloading Script/Executable Payload"; flow:established,to_server; http.user_agent; content:"WindowsPowerShell/"; http.uri; pcre:"/\.(exe|dll|ps1|bat|scr|vbs|hta|psm1)(\?|$)/i"; classtype:trojan-activity; sid:1000305; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool PowerShell;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - PowerShell Core UA Downloading Script/Executable Payload"; flow:established,to_server; http.user_agent; content:"PowerShell/"; http.uri; pcre:"/\.(exe|dll|ps1|bat|scr|vbs|hta|psm1)(\?|$)/i"; classtype:trojan-activity; sid:1000306; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool PowerShell;)
+
+# PowerShell UA fetching from common raw/paste code-hosting hosts is a very
+# common download-cradle pattern (Invoke-Expression against raw script
+# text hosted on GitHub/GitLab/Pastebin/etc.). Scoped to specific hosts
+# rather than a bare "raw" substring match to avoid false positives on
+# unrelated URIs (e.g. "drawer", "raw-materials").
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - PowerShell UA Fetching From raw.githubusercontent.com (Possible Download Cradle)"; flow:established,to_server; http.user_agent; content:"PowerShell"; http.host; content:"raw.githubusercontent.com"; nocase; classtype:trojan-activity; sid:1000307; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool PowerShell;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - PowerShell UA Fetching From pastebin.com/raw/ (Possible Download Cradle)"; flow:established,to_server; http.user_agent; content:"PowerShell"; http.host; content:"pastebin.com"; nocase; http.uri; content:"/raw/"; classtype:trojan-activity; sid:1000308; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool PowerShell;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - PowerShell UA Fetching From GitLab Raw Path (/-/raw/) (Possible Download Cradle)"; flow:established,to_server; http.user_agent; content:"PowerShell"; http.uri; content:"/-/raw/"; classtype:trojan-activity; sid:1000309; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool PowerShell;)
+
+# ---------------------------------------------------------------------------
+# mshta.exe, regsvr32.exe (Squiblydoo), rundll32.exe, wscript/cscript -
+# LOWER confidence, URI-extension based hunting rules. These binaries
+# typically use generic default WinINet/COM user agents, so we key on the
+# remote file extension instead. Expect false positives; tune with
+# allow-lists for legitimate software that stages files this way.
+# ---------------------------------------------------------------------------
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - HTTP Request For Remote HTA Payload (mshta.exe Staging Pattern)"; flow:established,to_server; http.uri; content:".hta"; endswith; classtype:trojan-activity; sid:1000310; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool mshta;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - HTTP Request For Remote Scriptlet (.sct) Payload (regsvr32.exe Squiblydoo Pattern)"; flow:established,to_server; http.uri; content:".sct"; endswith; classtype:trojan-activity; sid:1000311; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool regsvr32;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - HTTP Request For Remote XSL Payload (wmic.exe/msxsl.exe Squiblytwo Pattern)"; flow:established,to_server; http.uri; content:".xsl"; endswith; classtype:trojan-activity; sid:1000312; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool wmic;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - HTTP Request For Remote JS/VBScript Payload (wscript/cscript Staging Pattern)"; flow:established,to_server; http.uri; pcre:"/\.(jse|vbe|vbs|js)(\?|$)/i"; classtype:trojan-activity; sid:1000313; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool wscript;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - HTTP Request For Remote MSI Package (msiexec.exe /i http Pattern)"; flow:established,to_server; http.uri; content:".msi"; endswith; classtype:trojan-activity; sid:1000314; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool msiexec;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"LOLBIN - HTTP Request For Remote CPL Payload (control.exe/rundll32.exe Staging Pattern)"; flow:established,to_server; http.uri; content:".cpl"; endswith; classtype:trojan-activity; sid:1000315; rev:1; metadata:created_at 2026_08_18, updated_at 2026_08_18, tool rundll32;)
+
+##############################################################################
+# Tuning notes:
+#  - These signatures inspect network traffic only; they cannot see which
+#    local process made the request. Pair with EDR/Sysmon (Event ID 3/22,
+#    command-line logging) for high-confidence, process-attributed alerts.
+#  - Suppress/allow-list your legitimate patch-management, RMM, and
+#    software-deployment sources before enabling these in blocking mode.
+##############################################################################
